@@ -148,6 +148,7 @@ li{margin:2px 0}
 </div>
 
 <script src="https://cdn.jsdelivr.net/npm/peerjs@1.5.4/dist/peerjs.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/mqtt@5.10.1/dist/mqtt.min.js"></script>
 <script>
 (() => {
 const N = 7, CS = 60, PAD = 10;
@@ -432,7 +433,9 @@ function renderPlayers(){
 }
 
 function statusText(){
-  if(!G) return mode==='guest' ? '방에 연결하는 중…' : '판을 불러오는 중…';
+  const waiting = !netSlow ? '방에 연결하는 중…' : serverUp() ? '방장 화면이 닫혀 있는 것 같아요. 방장이 게임 창을 열면 자동으로 들어가요' : '인터넷 연결을 확인해 주세요. 계속 다시 시도하고 있어요';
+  if(mode==='guest' && roomFull) return '방이 꽉 찼어요. 자리가 나면 자동으로 들어가요';
+  if(!G) return mode==='guest' ? waiting : '판을 불러오는 중…';
   if(G.result){
     const {s,winners}=G.result;
     const score = players(G).map(o=>`${COLORS[o]} ${s[o]}`).join(' : ');
@@ -440,7 +443,8 @@ function statusText(){
       : (mode!=='local' && winners[0]===myColor()) ? '내가 이겼어요!' : COLORS[winners[0]]+' 승리';
     return `끝! ${score} · ${who}`;
   }
-  if(mode==='guest' && !connected) return '방에 연결하는 중…';
+  if(mode==='guest' && !connected) return waiting;
+  if(mode==='host' && netSlow && !serverUp()) return '인터넷 연결을 확인해 주세요. 계속 다시 시도하고 있어요';
   if(mode!=='local' && !everyonePresent()){
     const need = players(G).filter(o=>!present[o]).length;
     return `친구 ${need}명을 기다리는 중이에요`;
@@ -484,8 +488,9 @@ function render(){
     $('conn').textContent = mode==='guest' && !connected ? '연결 끊김' : `${here}/${G.np}명 접속`;
     $('conn').className = 'conn ' + (everyonePresent() ? 'ok' : 'bad');
   }
+  $('btnRetry').hidden = !(online && netSlow && !everyonePresent() && (mode==='guest' || !serverUp()));
   $('invite').hidden = mode!=='host' || everyonePresent();
-  if(G) $('inviteNote').textContent = (G.np===3 ? '이 링크를 친구 두 명에게 보내세요.' : '이 링크를 카톡으로 친구에게 보내세요.') + ' 게임 중에는 이 창을 닫지 마세요.';
+  if(G) $('inviteNote').textContent = (G.np===3 ? '이 링크를 친구 두 명에게 보내세요.' : '이 링크를 카톡으로 친구에게 보내세요.') + ' 보낸 뒤에는 이 화면으로 돌아와 있어 주세요. 친구가 들어오면 자동으로 시작돼요.';
 }
 
 // ---------- networking (PeerJS: host relays between everyone, no accounts) ----------
@@ -520,6 +525,92 @@ function hostWire(c){
   c.on('close', ()=>{ if(color && conns[color]===c){ delete conns[color]; hostRoster(); } });
   c.on('error', ()=>{});
 }
+// ---- relay: plain WebSocket messages through public MQTT brokers, for networks where direct WebRTC is blocked ----
+// Both relay ends look like a PeerJS connection (on/send/close/open), so the game code treats them the same.
+const BROKERS = ['wss://broker.emqx.io:8084/mqtt','wss://broker.hivemq.com:8884/mqtt'];
+const rid = () => Math.random().toString(36).slice(2,12).padEnd(10,'0');
+const ver = g => g ? (g.round||1)*1000+g.moves : 0;
+let relays=[], netSlow=false, slowTimer=null, roomFull=false;
+
+function makeConn(sendRaw, onClose){
+  const h={};
+  const c={open:false, on(ev,f){ (h[ev]=h[ev]||[]).push(f); }, emit(ev,x){ (h[ev]||[]).forEach(f=>f(x)); },
+    send(m){ if(c.open) sendRaw(m); },
+    close(){ if(c.dead) return; c.dead=true; const was=c.open; c.open=false; onClose(was); if(was) c.emit('close'); }};
+  return c;
+}
+function mqttClient(url, topic, onMsg){
+  const cl = mqtt.connect(url,{clientId:'mf'+rid(), keepalive:20, timerVariant:'native', reconnectPeriod:2000, connectTimeout:8000, clean:true});
+  cl.on('connect', ()=>{ cl.subscribe(topic,{qos:1}); render(); });
+  cl.on('close', ()=>{});
+  cl.on('error', ()=>{});
+  cl.on('message', (t,buf)=>{ let m; try{ m=JSON.parse(buf.toString()); }catch(e){ return; } if(m) onMsg(m); });
+  return cl;
+}
+function relayHost(code, url){
+  const base='maeul-fence-r1/'+code, hid=rid(), links={};
+  const to=(sid,o)=>{ if(cl.connected) cl.publish(base+'/g/'+sid, JSON.stringify({...o,hid}), {qos:1}); };
+  const cl=mqttClient(url, base+'/h', m=>{
+    const sid=String(m.sid||''); if(!/^[a-z0-9]{6,24}$/.test(sid)) return;
+    if(m.k==='open'){
+      if(!links[sid]){
+        if(Object.keys(links).length>=12) return;
+        const c=makeConn(x=>to(sid,{k:'d',m:x}), ()=>{ to(sid,{k:'bye'}); delete links[sid]; });
+        c.open=true; links[sid]=c; hostWire(c);
+      }
+      links[sid].seen=Date.now(); to(sid,{k:'ack'}); return;
+    }
+    if(m.hid!==hid) return;                      // meant for an earlier session of this room
+    const c=links[sid];
+    if(!c){ if(m.k!=='bye') to(sid,{k:'bye'}); return; }
+    c.seen=Date.now();
+    if(m.k==='ping') to(sid,{k:'pong', v:ver(G), p:present});
+    else if(m.k==='d') c.emit('data', m.m);
+    else if(m.k==='bye') c.close();
+  });
+  const timer=setInterval(()=>{ for(const s in links) if(Date.now()-links[s].seen>75000) links[s].close(); },10000);
+  return {up:()=>cl.connected, wake:()=>{ if(!cl.connected) cl.reconnect(); },
+    bye(){ for(const s in links) to(s,{k:'bye'}); },
+    stop(){ clearInterval(timer); for(const s in links) links[s].close(); cl.end(); }};
+}
+function relayGuest(code, url, onConn){
+  const base='maeul-fence-r1/'+code, sid=rid(); let hid='', missed=0;
+  const to=o=>{ if(cl.connected) cl.publish(base+'/h', JSON.stringify({...o,sid,hid}), {qos:1}); };
+  const c=makeConn(x=>to({k:'d',m:x}), ()=>{ clearInterval(timer); if(hid) to({k:'bye'}); cl.end(); });
+  const cl=mqttClient(url, base+'/g/'+sid, m=>{
+    if(c.dead) return;
+    if(m.k==='ack'){ if(!c.open){ hid=m.hid; c.open=true; c.emit('open'); } return; }
+    if(m.hid!==hid) return;
+    if(m.k==='pong'){
+      missed=0;
+      if(hostConn!==c) return;
+      if(m.p && JSON.stringify(m.p)!==JSON.stringify(present)){ present=m.p; render(); }
+      if(m.v!==ver(G)) c.send({t:'sync', game:G}); // a message got lost: host answers with the right state
+    }
+    else if(m.k==='d') c.emit('data', m.m);
+    else if(m.k==='bye') c.close();
+  });
+  const timer=setInterval(()=>{
+    if(!c.open){ to({k:'open'}); return; }
+    if(++missed>4){ c.close(); return; }          // ~12s without an answer
+    to({k:'ping'});
+  }, 2500);
+  cl.on('connect', ()=>setTimeout(()=>{ if(!c.open && !c.dead) to({k:'open'}); },300));
+  onConn(c);
+  return {up:()=>cl.connected, wake:()=>{ if(!cl.connected) cl.reconnect(); }, bye(){ if(c.open) to({k:'bye'}); }, stop(){ c.close(); }, conn:c};
+}
+// watchdog: a waiting relay can die silently, so rebuild it instead of trusting the library to recover
+let netBorn=0;
+setInterval(()=>{
+  if(mode==='guest' && !connected && !hostConn && Date.now()-netBorn>15000) guestNet();
+  if(mode==='host') relays.forEach((r,i)=>{
+    r.down = r.up() ? 0 : (r.down||0)+1;
+    if(r.down>=3){ r.stop(); relays[i]=relayHost(room,BROKERS[i]); }
+  });
+},5000);
+const serverUp = () => relays.some(r=>r.up()) || !!(peer && peer.open);
+function armSlow(){ clearTimeout(slowTimer); netSlow=false; slowTimer=setTimeout(()=>{ netSlow=true; render(); },12000); }
+
 function startHost(code, np, existing){
   cleanupNet();
   mode='host'; room=code; sel=null; dest=null; breakMode=false;
@@ -530,75 +621,101 @@ function startHost(code, np, existing){
   saveGame(); setUrl('?host='+code);
   $('inviteLink').value = inviteUrl(code);
   $('btnShare').hidden = !navigator.share;
+  armSlow();
+  if(window.mqtt) relays = BROKERS.map(u=>relayHost(code,u));
+  hostTries=0; hostPeer();
   render();
-  if(!window.Peer){ netFail('연결 도구를 불러오지 못했어요. 인터넷 연결을 확인해 주세요.'); return; }
-  peer = new Peer(PREFIX+code);
-  peer.on('open', ()=>{ hostTries=0; render(); });
-  peer.on('connection', c=>hostWire(c));
-  peer.on('disconnected', ()=>{ try{ peer.reconnect(); }catch(e){} });
-  peer.on('error', err=>{
-    if(err.type==='unavailable-id'){
-      // the old tab's id may still be held for a few seconds after a refresh
-      if(++hostTries<=6){ const p=peer; setTimeout(()=>{ if(peer===p && mode==='host'){ try{p.destroy();}catch(e){} startHost(code, G.np, G); } }, 3000); $('status').textContent='방을 다시 여는 중…'; }
-      else netFail('이 방 코드를 이미 다른 창에서 쓰고 있어요. 그 창을 닫거나 새 판을 만들어 주세요.');
-    } else if(err.type==='network' || err.type==='server-error' || err.type==='socket-error'){
-      netFail('연결 서버에 닿지 못했어요. 인터넷을 확인하고 다시 연결을 눌러 주세요.');
-    }
+}
+function hostPeer(){
+  if(!window.Peer || mode!=='host') return;
+  const p = peer = new Peer(PREFIX+room);
+  p.on('open', ()=>{ hostTries=0; render(); });
+  p.on('connection', c=>hostWire(c));
+  p.on('disconnected', ()=>peerBack(p));
+  p.on('error', err=>{
+    // after a refresh the old id can stay taken for a few seconds; the relay works meanwhile
+    if(err.type==='unavailable-id' && ++hostTries<=10) setTimeout(()=>{ if(peer===p){ try{p.destroy();}catch(e){} hostPeer(); } },4000);
   });
 }
+function peerBack(p){ setTimeout(()=>{ if(peer===p && !p.destroyed && p.disconnected){ try{ p.reconnect(); }catch(e){} } },3000); }
 
-// guest side
+// guest side: try direct and relay together, keep whichever opens first
 function startGuest(code){
   cleanupNet();
-  mode='guest'; room=code; connected=false; sel=null; dest=null; breakMode=false; myGuestColor=0; present={};
+  mode='guest'; room=code; connected=false; sel=null; dest=null; breakMode=false; myGuestColor=0; present={}; roomFull=false;
   const saved = store.get('mf3-'+code);
   G = valid(saved) ? saved : null;
   setUrl('?room='+code);
+  guestNet();
   render();
-  if(!window.Peer){ netFail('연결 도구를 불러오지 못했어요. 인터넷 연결을 확인해 주세요.'); return; }
-  peer = new Peer();
-  peer.on('open', ()=>connectGuest());
-  peer.on('disconnected', ()=>{ try{ peer.reconnect(); }catch(e){} });
-  peer.on('error', err=>{
-    if(err.type==='peer-unavailable'){ $('status').textContent='방장 쪽에 아직 닿지 않았어요. 방장이 창을 열어 두었는지 확인해 주세요. 다시 시도하는 중…'; scheduleGuestRetry(); }
-    else if(err.type==='network' || err.type==='server-error' || err.type==='socket-error'){ netFail('연결 서버에 닿지 못했어요. 인터넷을 확인하고 다시 연결을 눌러 주세요.'); }
-  });
 }
-function connectGuest(){
-  if(mode!=='guest' || !peer || peer.destroyed) return;
-  if(hostConn){ try{ hostConn.close(); }catch(e){} }
-  const c = peer.connect(PREFIX+room, {reliable:true}); hostConn=c;
-  c.on('open', ()=>{ connected=true; clearTimeout(retryTimer); $('btnRetry').hidden=true; sendTo(c,{t:'hello', cid:CID}); render(); });
+function guestNet(){
+  if(mode!=='guest') return;
+  const slow=netSlow; stopLinks(); armSlow(); netSlow=slow; netBorn=Date.now();
+  if(window.mqtt) relays = BROKERS.map(u=>relayGuest(room,u,guestWire));
+  if(window.Peer){
+    const p = peer = new Peer();
+    const dial = ()=>{
+      if(peer!==p || p.destroyed || connected) return;
+      if(directTry){ try{ directTry.close(); }catch(e){} directTry=null; }
+      if(p.open){ directTry = p.connect(PREFIX+room, {reliable:true}); if(directTry) guestWire(directTry); }
+      retryTimer = setTimeout(dial, 12000);
+    };
+    p.on('open', ()=>{ clearTimeout(retryTimer); dial(); render(); });
+    p.on('disconnected', ()=>peerBack(p));
+    p.on('error', ()=>{});
+  }
+}
+let directTry=null;
+function guestWire(c){
+  c.on('open', ()=>{
+    if(mode!=='guest' || (hostConn && hostConn!==c && hostConn.open)){ c.close(); return; }
+    hostConn=c; connected=true; clearTimeout(retryTimer); clearTimeout(slowTimer); netSlow=false;
+    relays.filter(r=>r.conn!==c).forEach(r=>r.stop()); relays=relays.filter(r=>r.conn===c);
+    if(directTry && directTry!==c){ try{ directTry.close(); }catch(e){} directTry=null; }
+    sendTo(c,{t:'hello', cid:CID}); render();
+  });
   c.on('data', msg=>{
-    if(!msg) return;
-    if(msg.t==='seat'){ myGuestColor=+msg.color; render(); }
+    if(!msg || hostConn!==c) return;
+    if(msg.t==='seat'){ myGuestColor=+msg.color; roomFull=false; render(); }
     else if(msg.t==='roster'){ present=msg.present||{}; render(); }
-    else if(msg.t==='full'){ cleanupNet(); mode='guest'; G=null; render(); $('status').textContent='방이 꽉 찼어요. 방장에게 새 링크를 받아 주세요.'; }
+    else if(msg.t==='full'){ roomFull=true; render(); }
     else if(msg.t==='sync'){
       const g=msg.game; if(!valid(g)) return;
-      if(!G || G.np!==g.np || newer(g,G) || !newer(G,g)){ G=g; sel=null; dest=null; breakMode=false; saveGame(); render(); }
+      if(G && JSON.stringify(G)===JSON.stringify(g)) return;
+      if(!G || G.np!==g.np || !newer(G,g)){ G=g; sel=null; dest=null; breakMode=false; saveGame(); render(); }
       else sendTo(c,{t:'sync', game:G});
     }
   });
-  c.on('close', ()=>{ if(hostConn===c){ connected=false; present={}; render(); scheduleGuestRetry(); } });
+  c.on('close', ()=>{
+    if(hostConn!==c || mode!=='guest') return;
+    hostConn=null; connected=false; present={}; render();
+    clearTimeout(retryTimer); retryTimer=setTimeout(guestNet, roomFull?4000:1000);
+  });
   c.on('error', ()=>{});
-  clearTimeout(retryTimer);
-  retryTimer = setTimeout(()=>{ if(!connected) scheduleGuestRetry(); }, 8000);
 }
-function scheduleGuestRetry(){
-  if(mode!=='guest') return;
-  clearTimeout(retryTimer);
-  retryTimer = setTimeout(connectGuest, 3000);
-  $('btnRetry').hidden=false;
+function stopLinks(){
+  clearTimeout(retryTimer); clearTimeout(slowTimer); netSlow=false;
+  const hc=hostConn; hostConn=null; if(hc){ try{ hc.close(); }catch(e){} }
+  const rs=relays; relays=[]; rs.forEach(r=>{ try{ r.stop(); }catch(e){} });
+  directTry=null;
+  const p=peer; peer=null; if(p){ try{ p.destroy(); }catch(e){} }
 }
-function netFail(msg){ render(); $('status').textContent=msg; $('btnRetry').hidden=false; }
 function cleanupNet(){
-  clearTimeout(retryTimer);
-  if(hostConn){ try{ hostConn.close(); }catch(e){} hostConn=null; }
-  for(const o in conns){ try{ conns[o].close(); }catch(e){} } conns={};
-  if(peer){ try{ peer.destroy(); }catch(e){} peer=null; }
-  connected=false; present={}; $('btnRetry').hidden=true;
+  const old=conns; conns={};
+  for(const o in old){ try{ old[o].close(); }catch(e){} }
+  stopLinks(); connected=false; present={};
 }
+// phones freeze the page while another app is in front: reconnect as soon as it comes back
+function wakeNet(){
+  if(document.visibilityState==='hidden' || (mode!=='host' && mode!=='guest')) return;
+  relays.forEach(r=>r.wake());
+  if(peer && !peer.destroyed && peer.disconnected){ try{ peer.reconnect(); }catch(e){} }
+}
+document.addEventListener('visibilitychange', wakeNet);
+window.addEventListener('online', wakeNet);
+window.addEventListener('pageshow', wakeNet);
+window.addEventListener('pagehide', ()=>relays.forEach(r=>r.bye()));
 function shareState(){
   saveGame();
   if(mode==='host') broadcast({t:'sync', game:G});
