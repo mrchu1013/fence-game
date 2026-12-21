@@ -129,7 +129,7 @@ li{margin:2px 0}
     <ol>
       <li>말 개수: <b>2인전</b>은 각자 <b>네모 2개</b>와 <b>동그라미 2개</b>, <b>3인전</b>은 각자 <b>네모 1개</b>와 <b>동그라미 1개</b>.
         <ul style="margin:2px 0">
-          <li>2인전: 각자 네모 1개·동그라미 1개는 <b>모서리 한 칸 안쪽에 미리 놓인 채</b> 시작해요. 남은 네모 1개·동그라미 1개를 주황 → 파랑 → 파랑 → 주황 순서로 <b>아무 빈칸</b>에 놓아요. 먼저 놓을 모양을 고르면 다음엔 남은 모양을 놓아요.</li>
+          <li>2인전: 각자 <b>동그라미 2개</b>는 <b>모서리 한 칸 안쪽에 미리 놓인 채</b> 시작해요. <b>네모 2개</b>를 주황 → 파랑 → 파랑 → 주황 순서로 <b>아무 빈칸</b>에 놓아요.</li>
           <li>3인전: 7×7 판의 <b>아무 빈칸</b>에 주황 → 파랑 → 보라 한 개씩 놓은 뒤, <b>역순</b>으로 보라 → 파랑 → 주황</li>
         </ul></li>
       <li>내 차례에는 말 하나를 골라 움직여요. 제자리에 있을 수는 없어요.
@@ -153,7 +153,7 @@ li{margin:2px 0}
 (() => {
 const N = 7, CS = 60, PAD = 10;
 const DIRS = [[1,0],[-1,0],[0,1],[0,-1]];
-const PREFIX = 'maeul-fence-v9-';
+const PREFIX = 'maeul-fence-v10-';
 const KINDS = {sq:'네모', ci:'동그라미'};
 const COLORS = {1:'주황',2:'파랑',3:'보라'};
 const PCOL = o => `var(--p${o})`;
@@ -164,8 +164,8 @@ const players = g => Array.from({length:g.np},(_,i)=>i+1);
 // phase 'place': everyone puts 2 pieces on any empty cell in turn order (starter first), then 'play'
 function fresh(np, starter, round){
   const breaks = {}; if(np===3) for(let o=1;o<=3;o++) breaks[o]=1; // 벽 부수기는 3인전만
-  // 2인전: 각자 네모 1·동그라미 1은 모서리 한 칸 안쪽에 고정된 채 시작
-  const pieces = np===2 ? [{o:1,k:'sq',r:1,c:1},{o:2,k:'sq',r:1,c:5},{o:2,k:'ci',r:5,c:1},{o:1,k:'ci',r:5,c:5}] : [];
+  // 2인전: 각자 동그라미 2개는 모서리 한 칸 안쪽에 고정된 채 시작, 네모 2개만 직접 놓음
+  const pieces = np===2 ? [{o:1,k:'ci',r:1,c:1},{o:2,k:'ci',r:1,c:5},{o:2,k:'ci',r:5,c:1},{o:1,k:'ci',r:5,c:5}] : [];
   return {np, phase:'place', pieces, walls:{}, turn:starter, starter, round:round||1, moves:0, last:null, broke:null, breaks, result:null, passed:[]};
 }
 // 한 바퀴 놓고 다음 바퀴는 역순: 2인전(고정 말 뒤) 1,2,2,1 / 3인전 1,2,3,3,2,1
@@ -498,7 +498,7 @@ function render(){
 }
 
 // ---------- networking (PeerJS: host relays between everyone, no accounts) ----------
-const VER='12';
+const VER='13';
 function inviteUrl(code){ return location.origin + location.pathname + '?room=' + code + '&v=' + VER; }
 function setUrl(q){ try{ history.replaceState(null,'',location.pathname + q); }catch(e){} }
 function sendTo(c,msg){ if(c && c.open){ try{ c.send(msg); }catch(e){} } }
@@ -553,7 +553,7 @@ function mqttClient(url, topic, onMsg){
   return cl;
 }
 function relayHost(code, url){
-  const base='maeul-fence-r3/'+code, hid=rid(), links={};
+  const base='maeul-fence-r4/'+code, hid=rid(), links={};
   const to=(sid,o)=>{ if(cl.connected) cl.publish(base+'/g/'+sid, JSON.stringify({...o,hid}), {qos:1}); };
   const cl=mqttClient(url, base+'/h', m=>{
     const sid=String(m.sid||''); if(!/^[a-z0-9]{6,24}$/.test(sid)) return;
@@ -579,7 +579,7 @@ function relayHost(code, url){
     stop(){ clearInterval(timer); for(const s in links) links[s].close(); cl.end(); }};
 }
 function relayGuest(code, url, onConn){
-  const base='maeul-fence-r3/'+code, sid=rid(); let hid='', missed=0;
+  const base='maeul-fence-r4/'+code, sid=rid(); let hid='', missed=0;
   const to=o=>{ if(cl.connected) cl.publish(base+'/h', JSON.stringify({...o,sid,hid}), {qos:1}); };
   const c=makeConn(x=>to({k:'d',m:x}), ()=>{ clearInterval(timer); if(hid) to({k:'bye'}); cl.end(); });
   const cl=mqttClient(url, base+'/g/'+sid, m=>{
@@ -779,6 +779,6 @@ else if(guestCode.length===5) startGuest(guestCode);
 else render();
 })();
 </script>
-<div style="text-align:center;font-size:11px;opacity:.45;margin:18px 0">버전 12</div>
+<div style="text-align:center;font-size:11px;opacity:.45;margin:18px 0">버전 13</div>
 </body>
 </html>
