@@ -127,9 +127,9 @@ li{margin:2px 0}
   <section class="card">
     <h2>규칙</h2>
     <ol>
-      <li>각자 <b>네모 하나</b>와 <b>동그라미 하나</b>를 가져요. 처음엔 선공부터 차례대로 한 개씩, 7×7 판의 <b>아무 빈칸</b>에 놓아요. 어느 쪽을 먼저 놓을지 고르고, 다음 차례엔 남은 모양을 놓아요.
+      <li>말 개수: <b>2인전</b>은 각자 <b>네모 2개</b>와 <b>동그라미 2개</b>, <b>3인전</b>은 각자 <b>네모 1개</b>와 <b>동그라미 1개</b>. 선공부터 차례대로 한 개씩, 7×7 판의 <b>아무 빈칸</b>에 놓아요. 놓을 때마다 남은 모양 중에서 골라요.
         <ul style="margin:2px 0">
-          <li>2인전: 주황 → 파랑 한 개씩 놓은 뒤, <b>역순</b>으로 파랑 → 주황</li>
+          <li>2인전: 주황 → 파랑 → 파랑 → 주황 → 주황 → 파랑 → 파랑 → 주황 (한 바퀴마다 <b>역순</b>)</li>
           <li>3인전: 주황 → 파랑 → 보라 한 개씩 놓은 뒤, <b>역순</b>으로 보라 → 파랑 → 주황</li>
         </ul></li>
       <li>내 차례에는 말 하나를 골라 움직여요. 제자리에 있을 수는 없어요.
@@ -141,6 +141,7 @@ li{margin:2px 0}
       <li>움직인 말이 선 칸의 네 변 중 한 곳에 <b>울타리 하나</b>를 꼭 세워요. 판 테두리에는 못 세워요.</li>
       <li>울타리로 막힌 구역 안에 내 말만 있으면 그 구역 칸 수가 내 점수예요. 확정된 땅은 색이 칠해져요.</li>
       <li>모든 구역에서 사람들의 말이 완전히 갈라지면 끝나요. 점수가 같으면 가장 큰 한 구역이 넓은 쪽이 이겨요.</li>
+      <li><b>3인전</b>에서는 한 판에 한 번, 내 차례에 말을 움직이기 전에 <b>아무 울타리 하나를 부술</b> 수 있어요. 부순 뒤에도 평소처럼 움직이고 울타리를 세워요.</li>
       <li>둘 곳이 없는 사람은 차례를 건너뛰어요.</li>
     </ol>
   </section>
@@ -152,7 +153,7 @@ li{margin:2px 0}
 (() => {
 const N = 7, CS = 60, PAD = 10;
 const DIRS = [[1,0],[-1,0],[0,1],[0,-1]];
-const PREFIX = 'maeul-fence-v7-';
+const PREFIX = 'maeul-fence-v8-';
 const KINDS = {sq:'네모', ci:'동그라미'};
 const COLORS = {1:'주황',2:'파랑',3:'보라'};
 const PCOL = o => `var(--p${o})`;
@@ -162,18 +163,19 @@ const players = g => Array.from({length:g.np},(_,i)=>i+1);
 // ---------- pure game logic ----------
 // phase 'place': everyone puts 2 pieces on any empty cell in turn order (starter first), then 'play'
 function fresh(np, starter, round){
-  const breaks = {}; // 벽 부수기 없음
+  const breaks = {}; if(np===3) for(let o=1;o<=3;o++) breaks[o]=1; // 벽 부수기는 3인전만
   return {np, phase:'place', pieces:[], walls:{}, turn:starter, starter, round:round||1, moves:0, last:null, broke:null, breaks, result:null, passed:[]};
 }
-// 한 바퀴 놓고 다음 바퀴는 역순: 2인전 1,2,2,1 / 3인전 1,2,3,3,2,1
+// 한 바퀴 놓고 다음 바퀴는 역순: 2인전 1,2,2,1,1,2,2,1 / 3인전 1,2,3,3,2,1
 function placeTurn(g,i){
   let pos = i % g.np;
   if(Math.floor(i/g.np)%2===1) pos = g.np-1-pos;
   return ((g.starter-1+pos) % g.np) + 1;
 }
-const perPlayer = g => 2;
-// 각자 네모 1개 + 동그라미 1개. 먼저 놓을 모양만 고를 수 있음
-const leftKinds = (g,o) => ['sq','ci'].filter(k=>!g.pieces.some(p=>p.o===o && p.k===k));
+// 2인전: 각자 네모 2개 + 동그라미 2개 / 3인전: 각자 네모 1개 + 동그라미 1개
+const perKind = g => g.np===2 ? 2 : 1;
+const perPlayer = g => 2*perKind(g);
+const leftKinds = (g,o) => ['sq','ci'].filter(k=>g.pieces.filter(p=>p.o===o && p.k===k).length < perKind(g));
 const totalPieces = g => g.np * perPlayer(g);
 const inB = (r,c) => r>=0 && c>=0 && r<N && c<N;
 function edgeKey(r,c,dr,dc){
@@ -273,7 +275,7 @@ const newer = (a,b) => !b || (a.round||1)>(b.round||1) || ((a.round||1)===(b.rou
 function valid(g){
   return g && (g.np===2||g.np===3) && (g.phase==='place'||g.phase==='play') && Array.isArray(g.pieces) && g.pieces.length<=totalPieces(g)
     && g.pieces.every(p=>(p.k==='sq'||p.k==='ci') && p.o>=1 && p.o<=g.np)
-    && g.pieces.every((p,i)=>!g.pieces.some((q,j)=>j<i && q.o===p.o && q.k===p.k)) && typeof g.walls==='object' && typeof g.moves==='number';
+    && g.pieces.every(p=>g.pieces.filter(q=>q.o===p.o && q.k===p.k).length<=perKind(g)) && typeof g.walls==='object' && typeof g.moves==='number';
 }
 
 // ---------- app state ----------
@@ -425,7 +427,7 @@ function renderPlayers(){
     const bits=[];
     if(mode!=='local' && nameOf(o)!==COLORS[o]) bits.push(COLORS[o]);
     if(G.starter===o) bits.push('선공');
-    // (벽 부수기 없음)
+    if(G.np===3) bits.push(G.breaks[o]? '부수기 1' : '부수기 끝');
     if(mode!=='local' && !present[o]) bits.push('미접속');
     d.querySelector('.tag').textContent=bits.join(' · ');
   }
@@ -469,7 +471,7 @@ function render(){
   const placing = G && G.phase==='place' && act && leftKinds(G,G.turn).length===2;
   $('btnSq').hidden = $('btnCi').hidden = !placing;
   $('btnSq').classList.toggle('primary', placeKind==='sq'); $('btnCi').classList.toggle('primary', placeKind==='ci');
-  const canBreak = false && G && G.phase==='play' && act && G.breaks[G.turn] && Object.keys(G.walls).length && sel===null && !(G.broke && G.broke.by===G.turn);
+  const canBreak = G && G.np===3 && G.phase==='play' && act && G.breaks[G.turn] && Object.keys(G.walls).length && sel===null && !(G.broke && G.broke.by===G.turn);
   if(!canBreak) breakMode=false;
   $('btnBreak').hidden = !canBreak;
   $('btnBreak').textContent = breakMode ? '부수기 취소' : '벽 부수기 (1회)';
@@ -493,7 +495,7 @@ function render(){
 }
 
 // ---------- networking (PeerJS: host relays between everyone, no accounts) ----------
-const VER='10';
+const VER='11';
 function inviteUrl(code){ return location.origin + location.pathname + '?room=' + code + '&v=' + VER; }
 function setUrl(q){ try{ history.replaceState(null,'',location.pathname + q); }catch(e){} }
 function sendTo(c,msg){ if(c && c.open){ try{ c.send(msg); }catch(e){} } }
@@ -548,7 +550,7 @@ function mqttClient(url, topic, onMsg){
   return cl;
 }
 function relayHost(code, url){
-  const base='maeul-fence-r1/'+code, hid=rid(), links={};
+  const base='maeul-fence-r2/'+code, hid=rid(), links={};
   const to=(sid,o)=>{ if(cl.connected) cl.publish(base+'/g/'+sid, JSON.stringify({...o,hid}), {qos:1}); };
   const cl=mqttClient(url, base+'/h', m=>{
     const sid=String(m.sid||''); if(!/^[a-z0-9]{6,24}$/.test(sid)) return;
@@ -574,7 +576,7 @@ function relayHost(code, url){
     stop(){ clearInterval(timer); for(const s in links) links[s].close(); cl.end(); }};
 }
 function relayGuest(code, url, onConn){
-  const base='maeul-fence-r1/'+code, sid=rid(); let hid='', missed=0;
+  const base='maeul-fence-r2/'+code, sid=rid(); let hid='', missed=0;
   const to=o=>{ if(cl.connected) cl.publish(base+'/h', JSON.stringify({...o,sid,hid}), {qos:1}); };
   const c=makeConn(x=>to({k:'d',m:x}), ()=>{ clearInterval(timer); if(hid) to({k:'bye'}); cl.end(); });
   const cl=mqttClient(url, base+'/g/'+sid, m=>{
@@ -734,7 +736,7 @@ function commitPlace(r,c){
   sel=null; dest=null; shareState(); render();
 }
 function commitBreak(key){
-  if(true || !canAct() || !breakMode || !G.walls[key] || !G.breaks[G.turn]) return;
+  if(!canAct() || !breakMode || !G.walls[key] || !G.breaks[G.turn]) return;
   G = applyBreak(G, key);
   breakMode=false; sel=null; dest=null; shareState(); render();
 }
@@ -774,6 +776,6 @@ else if(guestCode.length===5) startGuest(guestCode);
 else render();
 })();
 </script>
-<div style="text-align:center;font-size:11px;opacity:.45;margin:18px 0">버전 10</div>
+<div style="text-align:center;font-size:11px;opacity:.45;margin:18px 0">버전 11</div>
 </body>
 </html>
