@@ -127,10 +127,10 @@ li{margin:2px 0}
   <section class="card">
     <h2>규칙</h2>
     <ol>
-      <li>말 개수: <b>2인전</b>은 각자 <b>네모 2개</b>와 <b>동그라미 2개</b>, <b>3인전</b>은 각자 <b>네모 1개</b>와 <b>동그라미 1개</b>. 선공부터 차례대로 한 개씩, 7×7 판의 <b>아무 빈칸</b>에 놓아요. 놓을 때마다 남은 모양 중에서 골라요.
+      <li>말 개수: <b>2인전</b>은 각자 <b>네모 2개</b>와 <b>동그라미 2개</b>, <b>3인전</b>은 각자 <b>네모 1개</b>와 <b>동그라미 1개</b>.
         <ul style="margin:2px 0">
-          <li>2인전: 주황 → 파랑 → 파랑 → 주황 → 주황 → 파랑 → 파랑 → 주황 (한 바퀴마다 <b>역순</b>)</li>
-          <li>3인전: 주황 → 파랑 → 보라 한 개씩 놓은 뒤, <b>역순</b>으로 보라 → 파랑 → 주황</li>
+          <li>2인전: 각자 네모 1개·동그라미 1개는 <b>모서리 한 칸 안쪽에 미리 놓인 채</b> 시작해요. 남은 네모 1개·동그라미 1개를 주황 → 파랑 → 파랑 → 주황 순서로 <b>아무 빈칸</b>에 놓아요. 먼저 놓을 모양을 고르면 다음엔 남은 모양을 놓아요.</li>
+          <li>3인전: 7×7 판의 <b>아무 빈칸</b>에 주황 → 파랑 → 보라 한 개씩 놓은 뒤, <b>역순</b>으로 보라 → 파랑 → 주황</li>
         </ul></li>
       <li>내 차례에는 말 하나를 골라 움직여요. 제자리에 있을 수는 없어요.
         <ul style="margin:2px 0">
@@ -153,7 +153,7 @@ li{margin:2px 0}
 (() => {
 const N = 7, CS = 60, PAD = 10;
 const DIRS = [[1,0],[-1,0],[0,1],[0,-1]];
-const PREFIX = 'maeul-fence-v8-';
+const PREFIX = 'maeul-fence-v9-';
 const KINDS = {sq:'네모', ci:'동그라미'};
 const COLORS = {1:'주황',2:'파랑',3:'보라'};
 const PCOL = o => `var(--p${o})`;
@@ -164,9 +164,11 @@ const players = g => Array.from({length:g.np},(_,i)=>i+1);
 // phase 'place': everyone puts 2 pieces on any empty cell in turn order (starter first), then 'play'
 function fresh(np, starter, round){
   const breaks = {}; if(np===3) for(let o=1;o<=3;o++) breaks[o]=1; // 벽 부수기는 3인전만
-  return {np, phase:'place', pieces:[], walls:{}, turn:starter, starter, round:round||1, moves:0, last:null, broke:null, breaks, result:null, passed:[]};
+  // 2인전: 각자 네모 1·동그라미 1은 모서리 한 칸 안쪽에 고정된 채 시작
+  const pieces = np===2 ? [{o:1,k:'sq',r:1,c:1},{o:2,k:'sq',r:1,c:5},{o:2,k:'ci',r:5,c:1},{o:1,k:'ci',r:5,c:5}] : [];
+  return {np, phase:'place', pieces, walls:{}, turn:starter, starter, round:round||1, moves:0, last:null, broke:null, breaks, result:null, passed:[]};
 }
-// 한 바퀴 놓고 다음 바퀴는 역순: 2인전 1,2,2,1,1,2,2,1 / 3인전 1,2,3,3,2,1
+// 한 바퀴 놓고 다음 바퀴는 역순: 2인전(고정 말 뒤) 1,2,2,1 / 3인전 1,2,3,3,2,1
 function placeTurn(g,i){
   let pos = i % g.np;
   if(Math.floor(i/g.np)%2===1) pos = g.np-1-pos;
@@ -177,6 +179,7 @@ const perKind = g => g.np===2 ? 2 : 1;
 const perPlayer = g => 2*perKind(g);
 const leftKinds = (g,o) => ['sq','ci'].filter(k=>g.pieces.filter(p=>p.o===o && p.k===k).length < perKind(g));
 const totalPieces = g => g.np * perPlayer(g);
+const fixedN = g => g.np===2 ? 4 : 0;
 const inB = (r,c) => r>=0 && c>=0 && r<N && c<N;
 function edgeKey(r,c,dr,dc){
   if(dr===1) return `h-${r}-${c}`; if(dr===-1) return `h-${r-1}-${c}`;
@@ -248,7 +251,7 @@ function applyPlace(g, kind, r, c){
   const n = JSON.parse(JSON.stringify(g)); const o = n.turn;
   if(!leftKinds(n,o).includes(kind)) kind = leftKinds(n,o)[0];
   n.pieces.push({o, k:kind, r, c}); n.moves++;
-  if(n.pieces.length < totalPieces(n)){ n.turn = placeTurn(n, n.pieces.length); return n; }
+  if(n.pieces.length < totalPieces(n)){ n.turn = placeTurn(n, n.pieces.length - fixedN(n)); return n; }
   n.phase='play';
   return advance(n, ((n.starter-2+n.np) % n.np)+1); // so the starter moves first
 }
@@ -453,7 +456,7 @@ function statusText(){
   const passNote = G.passed && G.passed.length ? `(${G.passed.map(o=>COLORS[o]).join('·')}은 둘 곳이 없어 건너뜀) ` : '';
   if(mode!=='local' && myColor()!==G.turn) return passNote + `${COLORS[G.turn]} 차례예요`;
   const who = mode==='local' ? COLORS[G.turn]+' 차례 · ' : '내 차례 · ';
-  if(G.phase==='place') return `말 놓기 ${G.pieces.length+1}/${totalPieces(G)} · ${who}${KINDS[placeKind]}를 놓을 칸을 고르세요`;
+  if(G.phase==='place') return `말 놓기 ${G.pieces.length-fixedN(G)+1}/${totalPieces(G)-fixedN(G)} · ${who}${KINDS[placeKind]}를 놓을 칸을 고르세요`;
   if(breakMode) return '부술 울타리를 고르세요';
   if(sel===null) return passNote + who + '움직일 말을 고르세요';
   if(!dest) return G.pieces[sel].k==='sq' ? '갈 칸을 고르세요 (곧게 1~2칸)' : '갈 칸을 고르세요 (1칸 가서 옆으로 1칸)';
@@ -495,7 +498,7 @@ function render(){
 }
 
 // ---------- networking (PeerJS: host relays between everyone, no accounts) ----------
-const VER='11';
+const VER='12';
 function inviteUrl(code){ return location.origin + location.pathname + '?room=' + code + '&v=' + VER; }
 function setUrl(q){ try{ history.replaceState(null,'',location.pathname + q); }catch(e){} }
 function sendTo(c,msg){ if(c && c.open){ try{ c.send(msg); }catch(e){} } }
@@ -550,7 +553,7 @@ function mqttClient(url, topic, onMsg){
   return cl;
 }
 function relayHost(code, url){
-  const base='maeul-fence-r2/'+code, hid=rid(), links={};
+  const base='maeul-fence-r3/'+code, hid=rid(), links={};
   const to=(sid,o)=>{ if(cl.connected) cl.publish(base+'/g/'+sid, JSON.stringify({...o,hid}), {qos:1}); };
   const cl=mqttClient(url, base+'/h', m=>{
     const sid=String(m.sid||''); if(!/^[a-z0-9]{6,24}$/.test(sid)) return;
@@ -576,7 +579,7 @@ function relayHost(code, url){
     stop(){ clearInterval(timer); for(const s in links) links[s].close(); cl.end(); }};
 }
 function relayGuest(code, url, onConn){
-  const base='maeul-fence-r2/'+code, sid=rid(); let hid='', missed=0;
+  const base='maeul-fence-r3/'+code, sid=rid(); let hid='', missed=0;
   const to=o=>{ if(cl.connected) cl.publish(base+'/h', JSON.stringify({...o,sid,hid}), {qos:1}); };
   const c=makeConn(x=>to({k:'d',m:x}), ()=>{ clearInterval(timer); if(hid) to({k:'bye'}); cl.end(); });
   const cl=mqttClient(url, base+'/g/'+sid, m=>{
@@ -776,6 +779,6 @@ else if(guestCode.length===5) startGuest(guestCode);
 else render();
 })();
 </script>
-<div style="text-align:center;font-size:11px;opacity:.45;margin:18px 0">버전 11</div>
+<div style="text-align:center;font-size:11px;opacity:.45;margin:18px 0">버전 12</div>
 </body>
 </html>
