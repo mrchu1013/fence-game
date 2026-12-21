@@ -153,7 +153,7 @@ li{margin:2px 0}
 (() => {
 const N = 7, CS = 60, PAD = 10;
 const DIRS = [[1,0],[-1,0],[0,1],[0,-1]];
-const PREFIX = 'maeul-fence-v10-';
+const PREFIX = 'maeul-fence-v10-'; // 바꾸지 말 것: 버전이 달라도 서로 닿아야 아래 버전 확인으로 새로고침시킬 수 있음
 const KINDS = {sq:'네모', ci:'동그라미'};
 const COLORS = {1:'주황',2:'파랑',3:'보라'};
 const PCOL = o => `var(--p${o})`;
@@ -437,7 +437,7 @@ function renderPlayers(){
 }
 
 function statusText(){
-  const waiting = !netSlow ? '방에 연결하는 중…' : serverUp() ? '방장 화면이 닫혀 있는 것 같아요. 방장이 게임 창을 열면 자동으로 들어가요' : '인터넷 연결을 확인해 주세요. 계속 다시 시도하고 있어요';
+  const waiting = verBad ? '방장과 페이지 버전이 달라요. 둘 다 화면을 새로고침해 주세요' : !netSlow ? '방에 연결하는 중…' : serverUp() ? '방장 화면이 닫혀 있는 것 같아요. 방장이 게임 창을 열면 자동으로 들어가요' : '인터넷 연결을 확인해 주세요. 계속 다시 시도하고 있어요';
   if(mode==='guest' && roomFull) return '방이 꽉 찼어요. 자리가 나면 자동으로 들어가요';
   if(!G) return mode==='guest' ? waiting : '판을 불러오는 중…';
   if(G.result){
@@ -498,7 +498,15 @@ function render(){
 }
 
 // ---------- networking (PeerJS: host relays between everyone, no accounts) ----------
-const VER='13';
+const VER='14';
+// 방장과 친구의 페이지 버전이 다르면 옛 쪽이 새로고침해서 최신 페이지를 받음 (30초에 한 번까지만, 그 뒤엔 안내 문구)
+let verBad=false;
+function verReload(){
+  let last=0; try{ last=+sessionStorage.getItem('mf-reload')||0; }catch(e){}
+  if(Date.now()-last<30000){ verBad=true; render(); return; }
+  try{ sessionStorage.setItem('mf-reload', String(Date.now())); }catch(e){}
+  location.replace(location.pathname + '?' + (mode==='host'?'host=':'room=') + room + '&v=' + VER + '-' + Date.now());
+}
 function inviteUrl(code){ return location.origin + location.pathname + '?room=' + code + '&v=' + VER; }
 function setUrl(q){ try{ history.replaceState(null,'',location.pathname + q); }catch(e){} }
 function sendTo(c,msg){ if(c && c.open){ try{ c.send(msg); }catch(e){} } }
@@ -512,13 +520,16 @@ function hostWire(c){
   c.on('data', msg=>{
     if(!msg) return;
     if(msg.t==='hello'){
+      const gv=+msg.ver||0;
+      if(gv>+VER){ verReload(); return; }
+      if(gv<+VER){ sendTo(c,{t:'old', ver:VER}); setTimeout(()=>c.close(),500); return; }
       const cid=String(msg.cid||'').slice(0,40);
       color = +Object.keys(seats).find(o=>seats[o]===cid) || 0;
       if(!color){ for(let o=2;o<=G.np;o++){ if(!seats[o] || !(conns[o]&&conns[o].open)){ color=o; break; } } }
       if(!color){ sendTo(c,{t:'full'}); setTimeout(()=>c.close(),500); return; }
       if(conns[color] && conns[color]!==c){ try{ conns[color].close(); }catch(e){} }
       seats[color]=cid; conns[color]=c; saveGame();
-      sendTo(c,{t:'seat', color});
+      sendTo(c,{t:'seat', color, ver:VER});
       sendTo(c,{t:'sync', game:G});
       hostRoster();
     } else if(msg.t==='sync' && color){
@@ -678,10 +689,11 @@ function guestWire(c){
     hostConn=c; connected=true; clearTimeout(retryTimer); clearTimeout(slowTimer); netSlow=false;
     relays.filter(r=>r.conn!==c).forEach(r=>r.stop()); relays=relays.filter(r=>r.conn===c);
     if(directTry && directTry!==c){ try{ directTry.close(); }catch(e){} directTry=null; }
-    sendTo(c,{t:'hello', cid:CID}); render();
+    sendTo(c,{t:'hello', cid:CID, ver:VER}); render();
   });
   c.on('data', msg=>{
     if(!msg || hostConn!==c) return;
+    if(msg.t==='old' || (msg.t==='seat' && +msg.ver>+VER)){ verReload(); return; }
     if(msg.t==='seat'){ myGuestColor=+msg.color; roomFull=false; render(); }
     else if(msg.t==='roster'){ present=msg.present||{}; render(); }
     else if(msg.t==='full'){ roomFull=true; render(); }
@@ -779,6 +791,6 @@ else if(guestCode.length===5) startGuest(guestCode);
 else render();
 })();
 </script>
-<div style="text-align:center;font-size:11px;opacity:.45;margin:18px 0">버전 13</div>
+<div style="text-align:center;font-size:11px;opacity:.45;margin:18px 0">버전 14</div>
 </body>
 </html>
