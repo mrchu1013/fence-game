@@ -498,14 +498,14 @@ function render(){
 }
 
 // ---------- networking (PeerJS: host relays between everyone, no accounts) ----------
-const VER='14';
+const VER='15';
 // 방장과 친구의 페이지 버전이 다르면 옛 쪽이 새로고침해서 최신 페이지를 받음 (30초에 한 번까지만, 그 뒤엔 안내 문구)
 let verBad=false;
 function verReload(){
   let last=0; try{ last=+sessionStorage.getItem('mf-reload')||0; }catch(e){}
   if(Date.now()-last<30000){ verBad=true; render(); return; }
   try{ sessionStorage.setItem('mf-reload', String(Date.now())); }catch(e){}
-  location.replace(location.pathname + '?' + (mode==='host'?'host=':'room=') + room + '&v=' + VER + '-' + Date.now());
+  location.replace(location.pathname + '?' + 'room=' + room + '&v=' + VER + '-' + Date.now());
 }
 function inviteUrl(code){ return location.origin + location.pathname + '?room=' + code + '&v=' + VER; }
 function setUrl(q){ try{ history.replaceState(null,'',location.pathname + q); }catch(e){} }
@@ -634,7 +634,7 @@ function startHost(code, np, existing){
   G = existing || (valid(saved) ? saved : null) || fresh(np||2, 1, 1);
   seats = store.get('mf3s-'+code) || {}; conns={};
   hostPresent(); connected=true;
-  saveGame(); setUrl('?host='+code);
+  saveGame(); store.set('mf-hosting-'+code, 1); setUrl('?room='+code);
   $('inviteLink').value = inviteUrl(code);
   $('btnShare').hidden = !navigator.share;
   armSlow();
@@ -766,7 +766,7 @@ function leave(){ cleanupNet(); mode=null; room=null; G=null; sel=null; dest=nul
 $('np2').onclick = ()=>{ lobbyNp=2; render(); };
 $('np3').onclick = ()=>{ lobbyNp=3; render(); };
 $('btnNew').onclick = ()=>startHost(randCode(), lobbyNp);
-$('btnJoin').onclick = ()=>{ const c=cleanCode($('joinCode').value); if(c.length===5) startGuest(c); else $('joinCode').focus(); };
+$('btnJoin').onclick = ()=>{ const c=cleanCode($('joinCode').value); if(c.length===5) openRoom(c); else $('joinCode').focus(); };
 $('joinCode').addEventListener('keydown',e=>{ if(e.key==='Enter') $('btnJoin').click(); });
 $('btnLocal').onclick = ()=>{ cleanupNet(); mode='local'; room=null; G=fresh(lobbyNp,1,1); sel=null; dest=null; breakMode=false; setUrl(''); render(); };
 $('btnLeave').onclick = leave;
@@ -786,11 +786,14 @@ $('btnShare').onclick = ()=>{ navigator.share({title:'마을회관 울타리게�
 // ---------- boot ----------
 const qs = new URLSearchParams(location.search);
 const hostCode = cleanCode(qs.get('host')), guestCode = cleanCode(qs.get('room'));
-if(hostCode.length===5) startHost(hostCode);
-else if(guestCode.length===5) startGuest(guestCode);
+// 방을 만든 기기만 방장. 예전 ?host= 링크를 받은 친구도 친구로 들어감
+// legacy: 예전 ?host= 주소로 다시 연 진짜 방장은 이 기기에 자리 기록(mf3s)이 있음
+function openRoom(code, legacy){ if(store.get('mf-hosting-'+code) || (legacy && store.get('mf3s-'+code))) startHost(code); else startGuest(code); }
+if(hostCode.length===5) openRoom(hostCode, true);
+else if(guestCode.length===5) openRoom(guestCode);
 else render();
 })();
 </script>
-<div style="text-align:center;font-size:11px;opacity:.45;margin:18px 0">버전 14</div>
+<div style="text-align:center;font-size:11px;opacity:.45;margin:18px 0">버전 15</div>
 </body>
 </html>
